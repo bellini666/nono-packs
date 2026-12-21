@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # nono-hook.sh - Claude Code plugin hook for nono sandbox diagnostics
-# Version: 2.0.0
+# Version: 2.1.0
 #
 # Fires on PostToolUseFailure for Read|Write|Edit|Bash and on PostToolUse for
 # Bash, since a Bash call that exits 0 can still hide a denial
@@ -9,6 +9,10 @@
 # (publickey)", a file that quotes the phrase), so context is injected only for
 # paths that `nono why --self` reports as DENIED.
 #
+# 2.1.0: After a Bash call that exits 0, accept only a path next to the denial
+# phrase, so printed text that mentions a denial is ignored. Replace the
+# allowed-paths list and the restart options with the NONO_READ / NONO_ALLOW
+# command that bellini666's `claude` wrapper reads.
 # 2.0.0: Confirm every candidate path with `nono why` before injecting context,
 # and handle PostToolUse here too, replacing nono-hook-bash.sh.
 # 1.4.0: Gate on the failure's own output fields (error, tool_response
@@ -49,6 +53,21 @@ resolve() {
     esac
 }
 
+# The command succeeded, so its output may be a file or log that quotes a denial.
+# Accept `tool: <path>: Permission denied`, `cannot open '<path>': Permission
+# denied`, and the reversed `Operation not permitted: <path>` (zsh, Python), only
+# when nothing follows on the line.
+adjacent_path() {
+    local p denial='([Oo]peration not permitted|[Pp]ermission denied)'
+    p=$(printf '%s\n' "$1" | sed -nE \
+        -e "s/^[^ ]+: [^'\`]*'([^']+)': ${denial}\$/\1/p;t" \
+        -e "s/^[^ ]+: ([^:'\`]+): ${denial}\$/\1/p;t" \
+        -e "s/^[^\`]*${denial}: ['\"]?([~\/][^'\"]*)['\"]?\$/\2/p")
+    if [ -n "$p" ]; then
+        resolve "$p"
+    fi
+}
+
 # Tried in order, first match wins, so a path with spaces isn't also split into
 # fragments: `ls: <path>: Operation not permitted` (BSD and GNU tools, shells;
 # the tool name has no spaces),
@@ -57,6 +76,10 @@ resolve() {
 # a path.
 line_paths() {
     local p
+    if [ "$EVENT" = PostToolUse ]; then
+        adjacent_path "$1"
+        return
+    fi
     p=$(printf '%s\n' "$1" | sed -nE "s/^[^: ]+: '?([^']+)'?: ([Oo]peration not permitted|[Pp]ermission denied).*/\1/p")
     if [ -n "$p" ] && ! [[ "$p" =~ ^E[A-Z]+$ ]]; then
         resolve "$p"
@@ -103,6 +126,7 @@ esac
 
 WHY=""
 FIRST_BLOCKED=""
+GRANT=NONO_READ
 while IFS= read -r p; do
     [ -z "$p" ] && continue
     result=""
@@ -120,7 +144,10 @@ while IFS= read -r p; do
     fi
     if [ -n "$result" ]; then
         WHY+="${result}"$'\n\n'
-        FIRST_BLOCKED=${FIRST_BLOCKED:-$p}
+        if [ -z "$FIRST_BLOCKED" ] && [[ "$result" != *"Reason: filesystem_deny"* ]]; then
+            FIRST_BLOCKED=$p
+            [ "$op" = write ] && GRANT=NONO_ALLOW
+        fi
     fi
 done <<< "$CANDIDATES"
 
@@ -128,24 +155,19 @@ if [ -z "$WHY" ]; then
     exit 0
 fi
 
-CAPS=$(jq -r '.fs[] | "  " + (.resolved // .path) + " (" + .access + ")"' "$NONO_CAP_FILE" 2>/dev/null)
-NET=$(jq -r 'if .net_blocked then "blocked" else "allowed" end' "$NONO_CAP_FILE" 2>/dev/null)
+if [ -n "$FIRST_BLOCKED" ]; then
+    FIX="give them this command to restart with access (NONO_READ grants reads, NONO_ALLOW reads and writes, several paths are comma-separated):
+
+    ${GRANT}=$(printf '%q' "$FIRST_BLOCKED") claude"
+else
+    FIX="say that a nono profile rule blocks it, so only a profile change can grant it."
+fi
 
 CONTEXT="[NONO SANDBOX - PERMISSION DENIED]
 
-nono confirmed a sandbox denial (not macOS TCC or Unix permissions):
+${WHY}If the task can go on without this path, continue and mention the gap in your reply. If it can't, tell the user which path is blocked and ${FIX}
 
-${WHY}Allowed paths:
-$CAPS
-Network: $NET
-
-Show the user the \`nono why\` output above verbatim, then present these two options as their NEXT decision point:
-
-   Option A (quick fix): exit and restart with the path allowed:
-     nono run --allow $(printf '%q' "$FIRST_BLOCKED") -- claude
-
-   Option B (persistent fix): draft a nono profile. The profiles/ directory is read-only from inside the sandbox; drafts go to profile-drafts/. Run \`nono profile guide\` for the schema (also without asking). If updating an existing user profile, read ~/.config/nono/profiles/<name>.json, compute the SHA-256 of those exact bytes, write the full proposed profile to ~/.config/nono/profile-drafts/<name>.json, and write the hash to ~/.config/nono/profile-drafts/<name>.base. If ~/.config/nono/profile-drafts does not exist or cannot be written, or \`nono profile promote --help\` is unavailable, do not try to modify profiles directly; tell the user to upgrade nono, then rerun the draft flow. If the current profile is pack-provided or built-in, draft <active>-local extending <active> instead of replacing it. Tell the user:
-     Drafted <name>. Run \`nono profile promote <name>\` to review and apply, then start sessions with \`nono run --profile <name> -- claude\`."
+Never widen the sandbox yourself."
 
 jq -n --arg event "$EVENT" --arg ctx "$CONTEXT" '{
   "hookSpecificOutput": {
