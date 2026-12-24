@@ -38,7 +38,7 @@ When Claude is running inside a `nono` sandbox and a tool call reports a permiss
 - runs `nono why --self` on the paths named in the error, and stays quiet unless one is denied
 - gives Claude the `nono why` output
 - recommends restarting with `NONO_READ` or `NONO_ALLOW`, unless a profile rule blocks the path
-- says the cause is unconfirmed when `nono why` fails or some paths were not checked
+- says the cause is unconfirmed when `nono why` itself fails
 
 Errors that name no path, such as a blocked network connection, get no notice. The
 `nono-sandbox` skill covers those. The hook needs `jq` and `nono` on `PATH`.
