@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Feed sample tool results to claude/bin/nono-hook.sh and check what it reports.
+# Feed sample tool errors to claude/bin/nono-hook.sh and check what it reports.
 #
 # `nono` is a stub in the format of `nono why` 0.84.0, because `nono why --self`
 # only answers inside a sandbox.
@@ -33,8 +33,8 @@ chmod +x "$TMPDIR/bin/nono"
 export PATH="$TMPDIR/bin:$PATH"
 
 hook() {
-    jq -n --arg out "$1" --arg cwd "$TMPDIR/work" --arg event "${EVENT:-PostToolUseFailure}" \
-        '{hook_event_name: $event, tool_name: "Bash", cwd: $cwd, tool_response: {stdout: $out}}' |
+    jq -n --arg out "$1" --arg cwd "$TMPDIR/work" \
+        '{hook_event_name: "PostToolUseFailure", tool_name: "Bash", cwd: $cwd, error: $out}' |
         "$SCRIPT_DIR/claude/bin/nono-hook.sh"
 }
 
@@ -79,15 +79,5 @@ expect_quiet "return; // permission denied"
 if [[ "$(id -u)" != 0 ]]; then
     expect_quiet "touch: /etc/nono-hook-test: Permission denied"
 fi
-
-expect_output_contains "suggests the wrapper command" "NONO_READ=/tmp/nono-hook-test claude" \
-    hook "touch: /tmp/nono-hook-test: Operation not permitted"
-
-echo "after a successful command"
-
-EVENT=PostToolUse
-expect_reported "$F --op read" "bash: line 1: $F: Operation not permitted"
-expect_quiet "- \`cat: $F: Operation not permitted\` means the sandbox blocked it"
-expect_quiet "cat: $F: Operation not permitted, see the docs"
 
 print_summary

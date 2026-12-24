@@ -1,20 +1,13 @@
 #!/usr/bin/env bash
 # nono-hook.sh - Claude Code plugin hook for nono sandbox diagnostics
-# Version: 2.1.0
+# Version: 2.0.0
 #
-# Fires on PostToolUseFailure for Read|Write|Edit|Bash and on PostToolUse for
-# Bash, since a Bash call that exits 0 can still hide a denial
-# (`ls denied | head`, `cmd || true`). Denial phrases also show up in output
-# that has nothing to do with the sandbox (git's "Permission denied
-# (publickey)", a file that quotes the phrase), so context is injected only for
-# paths that `nono why --self` reports as DENIED.
+# Fires on PostToolUseFailure for Read|Write|Edit|Bash. Denial phrases also show
+# up in failures that have nothing to do with the sandbox (git's "Permission
+# denied (publickey)"), so context is injected only for paths that
+# `nono why --self` reports as DENIED.
 #
-# 2.1.0: After a Bash call that exits 0, accept only whole error lines, so
-# printed text that mentions a denial is ignored. Replace the allowed-paths list
-# and the restart options with the NONO_READ / NONO_ALLOW commands that
-# bellini666's `claude` wrapper reads.
-# 2.0.0: Confirm every candidate path with `nono why` before injecting context,
-# and handle PostToolUse here too, replacing nono-hook-bash.sh.
+# 2.0.0: Confirm every candidate path with `nono why` before injecting context.
 # 1.4.0: Gate on the failure's own output fields (error, tool_response
 # stdout/stderr, tool_result) instead of the whole hook payload, so a
 # tool_input command that merely mentions a denial phrase no longer
@@ -48,13 +41,7 @@ if [ -z "$DENIAL_LINES" ]; then
 fi
 
 # A tab would collapse empty fields in `read`; the unit separator doesn't.
-IFS=$'\x1f' read -r EVENT TOOL TOOL_PATH CWD < <(echo "$INPUT" | jq -r '[.hook_event_name // "PostToolUseFailure", .tool_name // "", .tool_input.file_path // "", .cwd // ""] | join("\u001f")' 2>/dev/null)
-
-# The command succeeded, so its output may be a file or log that quotes a denial.
-# Only a whole error line counts, with nothing after it.
-if [ "$EVENT" = PostToolUse ]; then
-    DENIAL_LINES=$(echo "$DENIAL_LINES" | grep -E "^[^[:space:]]+: .*: $DENIAL\$|$DENIAL: '?[~/][^']*'?\$")
-fi
+IFS=$'\x1f' read -r TOOL TOOL_PATH CWD < <(echo "$INPUT" | jq -r '[.tool_name // "", .tool_input.file_path // "", .cwd // ""] | join("\u001f")' 2>/dev/null)
 
 # Tried in order, first match wins, so a path with spaces isn't also split into
 # fragments: a path right before or (zsh) after the denial phrase, quoted paths,
@@ -118,7 +105,6 @@ esac
 
 WHY=""
 WHY_ERROR=""
-BLOCKED=""
 while IFS= read -r p; do
     [ -z "$p" ] && continue
     for op in $OPS; do
@@ -129,37 +115,38 @@ while IFS= read -r p; do
             WHY_ERROR=$out
         elif echo "$out" | grep -q '^[^ ]*DENIED'; then
             WHY+="\$ nono why --self --path $p --op $op"$'\n'"$out"$'\n\n'
-            # A restart can't lift a filesystem.deny rule.
-            [[ "$out" == *"Reason: filesystem_deny"* ]] || BLOCKED=${BLOCKED:-$p}
         fi
     done
 done <<< "$CANDIDATES"
 
 if [ -n "$WHY" ]; then
-    if [ -n "$BLOCKED" ]; then
-        BLOCKED_ARG=$(printf '%q' "$BLOCKED")
-        FIX="give them the matching command to restart with access (several paths are comma-separated):
-
-    NONO_READ=$BLOCKED_ARG claude     # if the task only reads it
-    NONO_ALLOW=$BLOCKED_ARG claude    # if the task writes to it"
-    else
-        FIX="say that a nono profile rule blocks it, so only a profile change can grant it."
-    fi
+    CAPS=$(jq -r '.fs[] | "  " + (.resolved // .path) + " (" + .access + ")"' "$NONO_CAP_FILE" 2>/dev/null)
+    NET=$(jq -r 'if .net_blocked then "blocked" else "allowed" end' "$NONO_CAP_FILE" 2>/dev/null)
 
     CONTEXT="[NONO SANDBOX - PERMISSION DENIED]
 
-${WHY}If the task can go on without this path, continue and mention the gap in your reply. If it can't, tell the user which path is blocked and ${FIX}
+nono confirmed a sandbox denial (not macOS TCC or Unix permissions):
 
-Never widen the sandbox yourself."
+${WHY}Allowed paths:
+$CAPS
+Network: $NET
+
+Show the user the \`nono why\` output above verbatim, then present these two options as their NEXT decision point:
+
+   Option A (quick fix, only if there is a \`Suggested fix\` above): exit and restart with the suggested flag for the operation that failed:
+     nono run <suggested flag> -- claude
+
+   Option B (persistent fix): draft a nono profile. The profiles/ directory is read-only from inside the sandbox; drafts go to profile-drafts/. Run \`nono profile guide\` for the schema (also without asking). If updating an existing user profile, read ~/.config/nono/profiles/<name>.json, compute the SHA-256 of those exact bytes, write the full proposed profile to ~/.config/nono/profile-drafts/<name>.json, and write the hash to ~/.config/nono/profile-drafts/<name>.base. If ~/.config/nono/profile-drafts does not exist or cannot be written, or \`nono profile promote --help\` is unavailable, do not try to modify profiles directly; tell the user to upgrade nono, then rerun the draft flow. If the current profile is pack-provided or built-in, draft <active>-local extending <active> instead of replacing it. Tell the user:
+     Drafted <name>. Run \`nono profile promote <name>\` to review and apply, then start sessions with \`nono run --profile <name> -- claude\`."
 elif [ -n "$WHY_ERROR" ]; then
     CONTEXT="[NONO SANDBOX - UNCONFIRMED] A permission failure could not be checked, so do not present it as a sandbox denial. \`nono why --self\` failed: $WHY_ERROR"
 else
     exit 0
 fi
 
-jq -n --arg event "$EVENT" --arg ctx "$CONTEXT" '{
+jq -n --arg ctx "$CONTEXT" '{
   "hookSpecificOutput": {
-    "hookEventName": $event,
+    "hookEventName": "PostToolUseFailure",
     "additionalContext": $ctx
   }
 }'

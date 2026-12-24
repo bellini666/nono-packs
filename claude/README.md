@@ -26,18 +26,18 @@ The pack provides:
 
 - a Claude plugin manifest in `.claude-plugin/plugin.json`
 - hook registrations in `hooks/hooks.json`
-- a `PostToolUseFailure` and `PostToolUse` (Bash) hook that explains sandbox denials
-  after `nono why` confirms them
+- a `PostToolUseFailure` hook that explains sandbox denials after `nono why` confirms them
 - a `nono-sandbox` skill that teaches the correct diagnostic flow
 
 ## Behavior
 
-When Claude is running inside a `nono` sandbox and a tool call reports a permission error, the installed hook:
+When Claude is running inside a `nono` sandbox and a tool call fails with a permission error, the installed hook:
 
 - detects that the session is sandboxed via `NONO_CAP_FILE`
 - runs `nono why --self` on the paths named in the error, and stays quiet unless one is denied
-- gives Claude the `nono why` output
-- recommends restarting with `NONO_READ` or `NONO_ALLOW`, unless a profile rule blocks the path
+- gives Claude the `nono why` output and the current capability set
+- recommends restarting with the flag `nono why` suggests, when there is one
+- recommends creating a reusable `nono` profile for repeated access
 - says the cause is unconfirmed when `nono why` itself fails
 
 Errors that name no path, such as a blocked network connection, get no notice. The
